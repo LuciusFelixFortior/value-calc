@@ -1,28 +1,324 @@
-# Value Investing Calculator
+# 价值投资计算器（Value Investing Calculator）
 
-A small, dependency-free Python tool for quick value-investing checks.
+一个零依赖、纯 Python 标准库的价值投资小工具：基础估值指标、DCF 估值、
+反向 DCF、敏感性分析、财务质量打分，以及 CSV 批量筛选 watchlist。
+不需要安装任何包，有 Python 3.10+ 就能跑。
 
-## What it calculates
+> 仅供学习与个人研究，**不构成投资建议**。所有估值都建立在你输入的假设上，
+> 假设错了，结果再精确也没用。
 
-- **PE ratio** — price divided by earnings per share
-- **Dividend yield** — annual dividend divided by price
-- **Margin of safety** — how far the price sits below your estimated fair value
+## 功能一览
 
-## Usage
+| 子命令 | 做什么 | 典型问题 |
+|---|---|---|
+| （无子命令）/ `basic` | PE、盈利收益率、股息率、安全边际+评级、PEG、格雷厄姆数、FCF 收益率 | 这只股票现在贵不贵？ |
+| `dcf` | 两阶段 DCF 估值，可逐年看明细、可算安全边际 | 按我的增长假设，它值多少钱？ |
+| `reverse-dcf` | 反向 DCF：解出股价隐含的 FCF 增长率 | 市场已经预期它增长多快了？ |
+| `sensitivity` | 增长率 × 折现率敏感性表格 | 假设变一点，估值变多少？ |
+| `graham` | 格雷厄姆数 + 格雷厄姆成长股公式 | 格雷厄姆会出多少钱？ |
+| `quality` | ROE/ROA/净利率/负债率/流动比率 + 质量打分 | 这家公司财务健康吗？ |
+| `screen` | CSV 批量筛选、打分、排序、过滤 | watchlist 里先看哪几只？ |
+
+每个子命令都支持 `--json` 输出，方便接脚本；`python3 main.py <子命令> --help` 看全部参数。
+
+**单位约定（最容易搞错的地方）**
+
+- 命令行里所有“率”都用百分数数字：`--growth 10` 表示 10%，不是 0.10。
+- DCF 的 `--fcf` 与 `--shares`、`--net-debt` 单位必须一致：
+  FCF 用“百万元”时，股数用“百万股”、净债务用“百万元”，算出的每股价值才是元/股。
+
+## 快速开始
+
+### 1. 基础指标（旧用法完全兼容）
 
 ```bash
 python3 main.py --price 100 --eps 5 --dividend 3 --fair-value 130
 ```
 
-Output:
+输出：
 
 ```text
 PE ratio: 20.00
+Earnings yield: 5.00%
 Dividend yield: 3.00%
 Margin of safety: 23.08%
 Undervalued
+安全边际评级：C — 安全边际一般（15%–30%），对估值准确度要求较高
 ```
 
-## Notes
+加上更多参数（等价写法是 `python3 main.py basic ...`）：
 
-For education and personal research only. Not financial advice.
+```bash
+python3 main.py basic --price 100 --eps 5 --dividend 3 --fair-value 130 \
+    --bvps 40 --growth 15 --fcf-per-share 6
+```
+
+输出：
+
+```text
+PE ratio: 20.00
+Earnings yield: 5.00%
+Dividend yield: 3.00%
+Margin of safety: 23.08%
+Undervalued
+安全边际评级：C — 安全边际一般（15%–30%），对估值准确度要求较高
+Graham number: 67.08（股价高于格雷厄姆数）
+PEG ratio: 1.33
+Graham growth value: 192.50
+FCF yield: 6.00%
+```
+
+### 2. DCF 估值
+
+假设一家公司最近一年自由现金流 500（百万元）、股数 100（百万股），
+未来 10 年 FCF 年增 8%，折现率 10%，之后永续增长 2.5%，现价 80 元：
+
+```bash
+python3 main.py dcf --fcf 500 --growth 8 --discount 10 --terminal-growth 2.5 \
+    --years 10 --shares 100 --price 80
+```
+
+输出：
+
+```text
+假设：FCF=500，增长 8% × 10 年，折现 10%，永续增长 2.5%，股数 100，净债务 0
+显性期现值：4526.31
+终值（未折现）：14752.65
+终值现值：5687.79（占企业价值 55.7%）
+企业价值：10214.09
+股权价值：10214.09
+DCF 每股价值：102.14
+当前股价：80.00，安全边际：21.68%（评级 C）
+评级说明：安全边际一般（15%–30%），对估值准确度要求较高
+```
+
+可选参数：`--net-debt`（净债务=总债务−现金，净现金填负数）、
+`--detail`（逐年打印预测 FCF 与现值）。默认值：`--growth 8`、`--discount 10`、
+`--terminal-growth 2.5`、`--years 10`、`--net-debt 0`。
+
+**看终值占比**：终值现值占企业价值的比例越高，估值越依赖远期假设。
+超过 80% 时工具会提醒——那种情况下先做敏感性分析，别直接信那个数字。
+
+### 3. 反向 DCF（市场预期了多高增长？）
+
+```bash
+python3 main.py reverse-dcf --price 80 --fcf 500 --discount 10 --shares 100
+```
+
+输出：
+
+```text
+当前股价 80.00 隐含的 FCF 年增长率：4.67%（连续 10 年，之后永续增长 2.5%，折现率 10%）
+用法：把这个隐含增长率和你判断的真实增速比。隐含值越高，市场预期越满，买错的代价越大。
+```
+
+读法：如果你的判断是这家公司未来十年 FCF 能年增 8%，而市场只定价了 4.67%，
+说明预期还没打满；反过来隐含增长率若高达 25%，再好的公司也可能买贵。
+
+### 4. 敏感性表格
+
+```bash
+python3 main.py sensitivity --fcf 500 --shares 100 --price 80
+```
+
+输出：
+
+```text
+DCF 每股价值敏感性（FCF=500，股数 100，10 年，永续增长 2.5%）
+增长率\折现率 |        7% |        8% |        9% |       10% |       12%
+-------------------------------------------------------------------
+           0% |     93.01 |     76.71 |     65.39 |     57.07 |     45.62
+           5% |    139.44 |    113.27 |     95.19 |     81.97 |     63.96
+           8% |    177.64 |    143.18 |    119.45 |    102.14 |     78.66
+          10% |    208.56 |    167.34 |    138.98 |    118.33 |     90.40
+          15% |    310.16 |    246.39 |    202.67 |    170.95 |    128.26
+注：n/a 表示折现率<=永续增长率，公式无意义。
+当前股价：80.00（高于它的格子代表按该假设被低估）
+```
+
+自定义行列：`--growths 0,5,10`、`--discounts 8,10,12`（百分数，逗号分隔）。
+
+### 5. 格雷厄姆公式
+
+```bash
+python3 main.py graham --eps 5 --bvps 40 --growth 10 --price 100
+```
+
+输出：
+
+```text
+Graham number: 67.08（= sqrt(22.5 × 5 × 40)）
+Graham growth value: 142.50（= 5 × (8.5 + 2 × 10)）
+当前股价：100.00，相对参考价值安全边际：-49.07%（评级 F）
+评级说明：股价高于合理价值（负安全边际），按你的估值是买贵了
+```
+
+注意两个公式给出的参考价值差很多（67 vs 142）——这正是老经验公式的局限，
+只作粗略对照，不要单独拿它做决策。
+
+### 6. 财务质量指标
+
+```bash
+python3 main.py quality --net-income 200 --equity 1000 --assets 2000 \
+    --revenue 1600 --liabilities 800 --current-assets 600 --current-liabilities 300
+```
+
+输出：
+
+```text
+ROE 净资产收益率：20.00%
+ROA 总资产收益率：10.00%
+净利率：12.50%
+资产负债率：40.00%
+负债权益比：0.80 倍
+流动比率：2.00 倍
+质量综合分：82.95 / 100（缺失指标不计入分母）
+提醒：满分线是跨行业经验值，银行/地产等高杠杆行业不能直接套。
+```
+
+给哪对数字算哪个指标，缺的自动跳过；一个都算不出来时会报错并说明至少要给什么。
+
+### 7. CSV 批量筛选 watchlist
+
+仓库自带虚构示例数据（8 家 DEMO 公司，数字均为编造，见 `examples/README.md`）：
+
+```bash
+python3 main.py screen examples/watchlist.csv
+```
+
+输出：
+
+```text
+共 8 只，筛选后 8 只（按 score 排序；分数只是粗筛顺序，不是买入信号）
+代码        名称                    股价      PE     股息率%      安全边际%   评级    FCF率%     综合分
+------------------------------------------------------------------------------------
+DEMO1     示例食品公司             42.00   10.00     4.00      27.59    C     9.29   69.81
+DEMO2     示例银行               18.50    7.12     4.97      22.92    C     7.57   66.21
+DEMO6     示例能源公司             54.00    9.00     6.00      20.59    C    13.33   65.20
+DEMO4     示例医药公司             76.00   14.90     2.00      27.62    C     6.32   58.49
+DEMO8     示例公用事业             33.00   15.00     5.00      17.50    C     6.06   50.83
+DEMO5     示例零售公司             25.00   20.00     3.00      16.67    C     3.60   36.76
+DEMO3     示例科技公司            128.00   40.00     0.00     -16.36    F     1.64   16.33
+DEMO7     示例亏损公司             12.00     n/a     0.00     -20.00    F   -10.00    1.43
+```
+
+过滤与排序：
+
+```bash
+python3 main.py screen examples/watchlist.csv --top 3 --min-mos 15
+python3 main.py screen examples/watchlist.csv --max-pe 15 --sort mos
+python3 main.py screen examples/watchlist.csv --min-score 50 --output result.csv
+```
+
+- `--sort` 可选：`score`（默认）、`mos`（安全边际）、`pe`、`dividend-yield`、`fcf-yield`
+- `--min-mos` / `--max-pe` / `--min-score`：过滤条件；缺该指标的股票会被排除
+- `--output`：把结果另存为 CSV
+- CSV 列说明见 `examples/README.md`；坏行会被跳过并警告，不会毁掉整批
+
+### 8. JSON 输出
+
+所有子命令加 `--json`：
+
+```bash
+python3 main.py basic --price 100 --eps 5 --fair-value 130 --json
+```
+
+输出：
+
+```json
+{
+  "price": 100.0,
+  "eps": 5.0,
+  "earnings_yield_percent": 5.0,
+  "pe_ratio": 20.0,
+  "fair_value": 130.0,
+  "margin_of_safety_percent": 23.0769,
+  "margin_of_safety_rating": "C"
+}
+```
+
+### 输入校验
+
+输入不合法时给出中文错误并以退出码 2 结束，例如折现率不大于永续增长率：
+
+```bash
+python3 main.py dcf --fcf 500 --discount 2 --terminal-growth 2.5 --shares 100
+# 错误：折现率（2%）必须大于永续增长率（2.5%），否则终值公式分母为零或为负，估值无意义
+```
+
+## 公式说明
+
+| 指标 | 公式 | 说明 |
+|---|---|---|
+| PE 市盈率 | 股价 / EPS | EPS≤0 时无意义，显示 n/a |
+| 盈利收益率 | EPS / 股价 | PE 的倒数，可和债券收益率比 |
+| 股息率 | 每股股息 / 股价 | |
+| 安全边际 | (合理价值 − 股价) / 合理价值 | 分母是合理价值，不是股价 |
+| PEG | PE / 增长率百分数 | 增长 15% 时除以 15；<1 常被视为相对便宜 |
+| 格雷厄姆数 | √(22.5 × EPS × 每股净资产) | 22.5 = 15 倍 PE × 1.5 倍 PB 上限 |
+| 格雷厄姆成长公式 | EPS × (8.5 + 2 × 增长率百分数) | 1962 年经验公式，对高增长极敏感 |
+| FCF 收益率 | 每股 FCF / 股价 | 为负说明公司在烧钱 |
+| ROE / ROA / 净利率 | 净利润 / 股东权益、总资产、营收 | |
+| 资产负债率 | 总负债 / 总资产 | 银行等行业天然很高，不能跨行业比 |
+| 流动比率 | 流动资产 / 流动负债 | <1 表示短期偿债吃紧 |
+
+**DCF（两阶段）**：前 N 年 FCF 按增长率 g 增长并以折现率 r 折现；
+终值 = 第 N 年 FCF × (1 + 永续增长率) / (r − 永续增长率)，再折现回今天。
+企业价值 = 显性期现值 + 终值现值；股权价值 = 企业价值 − 净债务；
+每股价值 = 股权价值 / 股数。
+
+**反向 DCF**：企业价值随增长率单调递增，用二分法解
+「DCF 企业价值(g) = 股价 × 股数 + 净债务」，得到股价隐含的增长率 g。
+
+**安全边际评级**：A ≥50%、B 30%–50%、C 15%–30%、D 0%–15%、E =0%、F <0%。
+
+**综合打分（screen）**：安全边际 35 分、PE 20 分、FCF 收益率 15 分、
+股息率 10 分、ROE 10 分、负债率 10 分；缺失指标不计入分母，最后归一化到 100。
+满分线：安全边际 50%、PE≤5、FCF 收益率 8%、股息率 5%、ROE 20%、负债率 0%。
+
+**质量打分（quality）**：ROE 30、ROA 20、净利率 15、负债率 20、流动比率 15，
+同样缺失不扣分、归一化到 100。
+
+## 运行测试
+
+```bash
+python3 -m unittest -v
+```
+
+共 46 个测试，覆盖核心公式、边界（亏损 EPS、折现率≤永续增长率、坏 CSV 行）、
+旧用法 CLI、JSON 输出与 CSV 筛选排序。全部通过时结尾显示 `OK`。
+
+## 项目结构
+
+```text
+.
+├── main.py               # 全部功能（纯标准库，函数可直接 import 使用）
+├── test_main.py          # unittest 测试
+├── examples/
+│   ├── watchlist.csv     # 虚构示例数据（非投资建议）
+│   └── README.md         # 示例列说明
+└── README.md
+```
+
+`main.py` 里的函数也可以当库用：
+
+```python
+import main as calc
+calc.pe_ratio(100, 5)                                  # 20.0
+calc.dcf_per_share(500, 0.08, 0.10, shares=100)        # 约 102.14（函数里率用小数）
+calc.reverse_dcf_growth(80, 500, 0.10, shares=100)     # 约 0.0467
+```
+
+## 局限与声明
+
+- **假设决定结果**：DCF 对增长率和折现率极其敏感（看敏感性表格就知道），
+  本工具不预测任何公司的未来，输入全靠你自己的研究。
+- **打分是粗筛不是信号**：权重和满分线是跨行业经验值，银行、地产、周期股
+  不能直接套；分数高只代表「值得先看」，不代表值得买。
+- **格雷厄姆公式是老经验**：诞生于低利率时代之前，对现代轻资产/高增长公司
+  经常严重低估（或高估），只作对照。
+- **数据要自己核**：工具不联网、不抓行情；EPS 用 TTM 还是预测值、FCF 口径
+  （经营现金流−资本开支？是否扣租赁？）都会改变结果，口径要前后一致。
+- 亏损或 FCF 为负的公司，PE/DCF 等指标本身就不适用，工具会显示 n/a 或提醒，
+  不要硬套。
+- 本项目仅供学习与个人研究，**不构成投资建议**；据此操作盈亏自负。
